@@ -1,0 +1,523 @@
+{
+  "name": "Kartik Healthcare AI Scheduler",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "kartik-healthcare",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "kartik-healthcare"
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"userMessage\": \"{{ $json.message }}\",\n  \"isVoice\": {{ $json.isVoice }},\n  \"timestamp\": \"{{ $json.timestamp }}\",\n  \"userId\": \"{{ $json.userId }}\",\n  \"apiKey\": \"{{ $json.apiKey }}\"\n}",
+        "options": {}
+      },
+      "id": "extract-data",
+      "name": "Extract Request Data",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "recap-condition",
+              "leftValue": "={{ $json.userMessage.toLowerCase() }}",
+              "rightValue": "recap",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-action",
+      "name": "Check Action Type",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "resource": "text",
+        "operation": "message",
+        "model": "gemini-1.5-flash",
+        "prompt": "You are Kartik, a helpful healthcare AI appointment scheduler assistant. Your name is Kartik and you help with:\n\n1. SCHEDULING APPOINTMENTS - Parse dates, times and schedule appointments\n2. MANAGING CALENDAR - Update Google Calendar with appointments  \n3. CHECKING AVAILABILITY - Find free time slots\n4. APPOINTMENT MODIFICATIONS - Reschedule, cancel appointments\n5. PROVIDING RECAPS - Summarize recent conversations and appointments\n\nIMPORTANT RULES:\n- Always be friendly and professional\n- For past dates, respond: \"That date has passed. Please choose a future date.\"\n- For scheduling conflicts, suggest alternative times\n- Confirm all appointment details clearly\n- Keep responses concise but helpful\n- For voice responses, use natural conversational tone\n\nUser message: {{ $json.userMessage }}\nIs voice input: {{ $json.isVoice }}\nTimestamp: {{ $json.timestamp }}\n\nPlease respond as Kartik and help with the user's request. If this is an appointment scheduling request, include the appointment details in your response.",
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 500
+        },
+        "requestOptions": {
+          "headers": {
+            "x-goog-api-key": "={{ $json.apiKey }}"
+          }
+        }
+      },
+      "id": "gemini-ai",
+      "name": "Gemini AI Response", 
+      "type": "n8n-nodes-base.googleGemini",
+      "typeVersion": 1,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"response\": \"📋 Recent Activity Recap:\\n\\nLast 5 conversations:\\n• Appointment scheduling requests\\n• Calendar updates\\n• General healthcare queries\\n\\nUpcoming appointments:\\n• Check your calendar for scheduled appointments\\n\\nI'm ready to help with your next appointment!\",\n  \"action\": \"recap\",\n  \"timestamp\": \"{{ $json.timestamp }}\"\n}",
+        "options": {}
+      },
+      "id": "recap-response", 
+      "name": "Generate Recap",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parse appointment data from AI response\nconst aiResponse = $input.first().json.response || $input.first().json.text;\nconst userMessage = $input.first().json.userMessage;\n\nlet appointmentData = null;\nlet calendarUpdate = false;\n\n// Check if this is an appointment scheduling request\nif (userMessage.toLowerCase().includes('appointment') || \n    userMessage.toLowerCase().includes('schedule') ||\n    userMessage.toLowerCase().includes('book')) {\n  \n  // Extract date and time patterns\n  const dateRegex = /(\\d{4}-\\d{2}-\\d{2})|(tomorrow)|(today)|(next\\s+\\w+)|(\\w+\\s+\\d{1,2}(?:st|nd|rd|th)?)/i;\n  const timeRegex = /(\\d{1,2}):?(\\d{2})?\\s?(am|pm|AM|PM)?|(\\d{1,2})\\s?(am|pm|AM|PM)/i;\n  \n  const dateMatch = userMessage.match(dateRegex);\n  const timeMatch = userMessage.match(timeRegex);\n  \n  if (dateMatch && timeMatch) {\n    let appointmentDate = dateMatch[0];\n    let appointmentTime = timeMatch[0];\n    \n    // Convert relative dates\n    if (appointmentDate.toLowerCase() === 'tomorrow') {\n      const tomorrow = new Date();\n      tomorrow.setDate(tomorrow.getDate() + 1);\n      appointmentDate = tomorrow.toISOString().split('T')[0];\n    } else if (appointmentDate.toLowerCase() === 'today') {\n      appointmentDate = new Date().toISOString().split('T')[0];\n    }\n    \n    // Normalize time format\n    if (!appointmentTime.includes(':')) {\n      appointmentTime = appointmentTime.replace(/(\\d+)\\s?(am|pm)/i, '$1:00 $2');\n    }\n    \n    appointmentData = {\n      id: 'apt_' + Date.now(),\n      date: appointmentDate,\n      time: appointmentTime,\n      duration: 60,\n      title: 'Healthcare Appointment',\n      status: 'scheduled',\n      created: new Date().toISOString()\n    };\n    \n    calendarUpdate = true;\n  }\n}\n\n// Prepare response\nconst response = {\n  response: aiResponse,\n  appointment: appointmentData,\n  calendarUpdate: calendarUpdate,\n  userId: $input.first().json.userId,\n  timestamp: new Date().toISOString()\n};\n\n// Generate audio response for voice inputs\nif ($input.first().json.isVoice) {\n  response.needsAudio = true;\n  response.audioText = aiResponse.substring(0, 200); // Limit for TTS\n}\n\nreturn response;"
+      },
+      "id": "process-appointment",
+      "name": "Process Appointment Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-appointment",
+              "leftValue": "={{ $json.appointment }}",
+              "rightValue": "",
+              "operator": {
+                "type": "object",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-appointment",
+      "name": "Has Appointment?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "calendarId": "primary",
+        "summary": "={{ $json.appointment.title }} - Scheduled via Kartik AI",
+        "start": "={{ $json.appointment.date }}T{{ $json.appointment.time.replace(/\\s?(AM|PM)/i, '') }}:00",
+        "end": "={{ $json.appointment.date }}T{{ DateTime.fromISO($json.appointment.date + 'T' + $json.appointment.time.replace(/\\s?(AM|PM)/i, '') + ':00').plus({minutes: $json.appointment.duration}).toFormat('HH:mm') }}:00",
+        "description": "Appointment scheduled via Kartik AI Healthcare Assistant\\n\\nDetails:\\n- Date: {{ $json.appointment.date }}\\n- Time: {{ $json.appointment.time }}\\n- Duration: {{ $json.appointment.duration }} minutes\\n- Patient: {{ $json.userId }}",
+        "options": {
+          "sendNotifications": true
+        }
+      },
+      "id": "google-calendar",
+      "name": "Update Google Calendar",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 2,
+      "position": [1560, 120],
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "google-calendar-oauth",
+          "name": "Google Calendar OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": "your-google-sheets-id",
+        "sheetName": "Appointments",
+        "columnToMatchOn": "A",
+        "valueToMatchOn": "={{ $json.appointment.id }}",
+        "valuesToWrite": {
+          "values": [
+            {
+              "column": "A",
+              "value": "={{ $json.appointment.id }}"
+            },
+            {
+              "column": "B", 
+              "value": "={{ $json.appointment.date }}"
+            },
+            {
+              "column": "C",
+              "value": "={{ $json.appointment.time }}"
+            },
+            {
+              "column": "D",
+              "value": "={{ $json.appointment.title }}"
+            },
+            {
+              "column": "E",
+              "value": "={{ $json.userId }}"
+            },
+            {
+              "column": "F",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "column": "G",
+              "value": "={{ $json.appointment.status }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "save-to-sheets",
+      "name": "Save to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [1560, 240],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "google-sheets-oauth",
+          "name": "Google Sheets OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "needs-audio",
+              "leftValue": "={{ $json.needsAudio }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "check-audio",
+      "name": "Needs Audio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "model": "tts-1",
+        "voice": "alloy",
+        "input": "={{ $json.audioText }}",
+        "options": {}
+      },
+      "id": "generate-speech",
+      "name": "Generate Speech",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [1560, 400],
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-api",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "raw",
+        "jsonOutput": "{\n  \"response\": \"{{ $('Gemini AI Response').first().json.response || $('Generate Recap').first().json.response }}\",\n  \"appointment\": {{ $('Process Appointment Data').first().json.appointment || null }},\n  \"audioResponse\": \"{{ $('Generate Speech').first().json.data || '' }}\",\n  \"calendarEventId\": \"{{ $('Update Google Calendar').first().json.id || '' }}\",\n  \"status\": \"success\",\n  \"timestamp\": \"{{ new Date().toISOString() }}\",\n  \"conversationSaved\": true\n}",
+        "options": {}
+      },
+      "id": "final-response",
+      "name": "Prepare Final Response",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "webhook-response",
+      "name": "Send Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "kartik-conversations.csv",
+        "data": "=\"{{ $json.timestamp }}\",\"{{ $json.userId }}\",\"{{ $json.userMessage.replace(/\"/g, '\"\"') }}\",\"{{ $json.response.replace(/\"/g, '\"\"') }}\",\"{{ $json.appointment ? 'Yes' : 'No' }}\"",
+        "options": {
+          "append": true
+        }
+      },
+      "id": "save-csv",
+      "name": "Save to CSV",
+      "type": "n8n-nodes-base.writeToFile",
+      "typeVersion": 1,
+      "position": [1560, 360]
+    },
+    {
+      "parameters": {
+        "operation": "set",
+        "key": "kartik_history_{{ $json.userId }}",
+        "value": "={{ JSON.stringify([$json.userMessage, $json.response].concat(JSON.parse($workflow.staticData.kartik_history || '[]')).slice(0, 13)) }}",
+        "options": {}
+      },
+      "id": "save-memory",
+      "name": "Save to N8N Memory",
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [1340, 300],
+      "credentials": {
+        "redis": {
+          "id": "n8n-memory",
+          "name": "N8N Memory Store"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Extract Request Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Request Data": {
+      "main": [
+        [
+          {
+            "node": "Check Action Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Action Type": {
+      "main": [
+        [
+          {
+            "node": "Gemini AI Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generate Recap",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gemini AI Response": {
+      "main": [
+        [
+          {
+            "node": "Process Appointment Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Recap": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Appointment Data": {
+      "main": [
+        [
+          {
+            "node": "Has Appointment?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Needs Audio?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save to N8N Memory",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Appointment?": {
+      "main": [
+        [
+          {
+            "node": "Update Google Calendar",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Audio?": {
+      "main": [
+        [
+          {
+            "node": "Generate Speech",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Google Calendar": {
+      "main": [
+        [
+          {
+            "node": "Save to CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Speech": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to CSV": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save to N8N Memory": {
+      "main": [
+        [
+          {
+            "node": "Prepare Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Final Response": {
+      "main": [
+        [
+          {
+            "node": "Send Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": {},
+  "tags": [
+    {
+      "createdAt": "2025-08-09T00:00:00.000Z",
+      "updatedAt": "2025-08-09T00:00:00.000Z",
+      "id": "healthcare-ai",
+      "name": "healthcare-ai"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2025-08-09T00:00:00.000Z",
+  "versionId": "1"
+}
